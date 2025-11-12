@@ -88,11 +88,11 @@ class Mesh:
             self.nvs.append(len(e))
             self.nvsi.append(len(e) * [i])
             self.nvsin.append(list(range(len(e))))
-        self.vei = torch.from_numpy(np.concatenate(np.array(self.vei)).ravel()).to(self.device).long()
-        self.nvsi = torch.Tensor(np.concatenate(np.array(self.nvsi)).ravel()).to(self.device).long()
-        self.nvsin = torch.from_numpy(np.concatenate(np.array(self.nvsin)).ravel()).to(self.device).long()
+        self.vei = torch.from_numpy(np.concatenate(np.array(self.vei, dtype=object)).ravel()).to(self.device).long()
+        self.nvsi = torch.Tensor(np.concatenate(np.array(self.nvsi, dtype=object)).ravel()).to(self.device).long()
+        self.nvsin = torch.from_numpy(np.concatenate(np.array(self.nvsin, dtype=object)).ravel()).to(self.device).long()
         ve_in = copy.deepcopy(self.ve)
-        self.ve_in = torch.from_numpy(np.concatenate(np.array(ve_in)).ravel()).to(self.device).long()
+        self.ve_in = torch.from_numpy(np.concatenate(np.array(ve_in, dtype=object)).ravel()).to(self.device).long()
         self.max_nvs = max(self.nvs)
         self.nvs = torch.Tensor(self.nvs).to(self.device).float()
         self.edge2key = edge2key
@@ -424,19 +424,23 @@ class PartMesh:
         :param mesh: the mesh to sub
         :return: the new submesh
         """
-        vs_mask = torch.zeros(mesh.vs.shape[0])
+        # create mask on the same device as mesh tensors to avoid CPU/GPU indexing errors
+        vs_mask = torch.zeros(mesh.vs.shape[0], device=mesh.vs.device)
         vs_mask[vs_index] = 1
         faces_mask = vs_mask[mesh.faces].sum(dim=-1) > 0
         new_faces = mesh.faces[faces_mask].clone()
         all_verts = new_faces.view(-1)
-        new_vs_mask = torch.zeros(mesh.vs.shape[0]).long().to(all_verts.device)
-        new_vs_mask[all_verts] = 1
+        # create masks/indices on the same device as mesh tensors to avoid CPU/GPU/indexing errors
+        dev = mesh.vs.device
+        new_vs_mask = torch.zeros(mesh.vs.shape[0], device=dev).long()
+        new_vs_mask[all_verts.to(dev)] = 1
         new_vs_index = PartMesh.mask_to_index(new_vs_mask)
         new_vs = mesh.vs[new_vs_index, :].clone()
-        vs_mask = torch.zeros(mesh.vs.shape[0])
+        vs_mask = torch.zeros(mesh.vs.shape[0], device=dev)
         vs_mask[new_vs_index] = 1
         cummusum = torch.cumsum(1 - vs_mask, dim=0)
-        new_faces -= cummusum[new_faces].to(new_faces.device).long()
+        # ensure cummusum is indexed with the same device as new_faces and converted to long for subtraction
+        new_faces -= cummusum[new_faces.to(dev)].to(new_faces.device).long()
         m = Mesh.from_tensor(mesh, new_vs.detach(), new_faces.detach(), gfmm=False)
         return m, new_vs_index
 
@@ -449,12 +453,8 @@ class PartMesh:
 
     @staticmethod
     def mask_to_index(mask: torch.Tensor):
-        lst = []
-        mask = mask.long()
-        for i, val in enumerate(mask):
-            if val == 1:
-                lst.append(i)
-        return torch.tensor(lst).type(torch.long)
+        # return indices where mask == 1, preserving device and dtype
+        return torch.where(mask == 1)[0].to(mask.device).long()
 
     @staticmethod
     def segment_shape(vs: torch.Tensor, seg_num: int):
